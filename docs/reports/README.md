@@ -86,6 +86,7 @@
 
 ## 性能与内存
 
+- [播放历史导入期间的主机内存压力](2026-12-25-import-memory-pressure.md)
 - [五文件内存修复的生产交付](2026-10-19-minimal-memory-production-delivery.md)
 - [三类结果缓存与分配器的有界归因](2026-10-19-result-cache-allocator-attribution.md)
 - [五业务文件内存候选的精简整合与原生对照](2026-10-19-oom-minimal-five-file-integration.md)

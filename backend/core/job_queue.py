@@ -28,7 +28,7 @@ from os.path import realpath
 from typing import Any
 
 from backend.core.db import connect_sqlite_path
-from backend.core.native_memory import trim_unused_native_memory
+from backend.core.native_memory import maintenance_memory_slot, trim_unused_native_memory
 
 logger = logging.getLogger(__name__)
 
@@ -720,7 +720,9 @@ class JobQueue:
                 "versus_rank_context_rebuild",
                 "startup_cache_warmup",
             }
-            with self._cpu_heavy_gate if cpu_heavy else nullcontext():
+            gate = self._cpu_heavy_gate if cpu_heavy else nullcontext()
+            slot = maintenance_memory_slot(self._db_path) if cpu_heavy else nullcontext()
+            with gate, slot:
                 handler(job)
                 # Full startup warmup already trims at its own completion boundary.
                 # Hold the gate until freed maintenance pages have been returned.

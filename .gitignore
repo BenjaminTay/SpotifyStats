@@ -18,6 +18,7 @@ data/spotify_stats.db
 data/spotify_stats.db-shm
 data/spotify_stats.db-wal
 data/*.build.lock
+data/*.maintenance.lock
 data/*.db.pre-*
 data/yearly_review_cache.db*
 data/covers/

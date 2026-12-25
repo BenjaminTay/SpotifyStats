@@ -18,6 +18,7 @@ from typing import Any
 
 from backend.core.cache import singleflight
 from backend.core.db import get_db
+from backend.core.native_memory import maintenance_memory_slot
 from backend.domains.imports.change_set import PlaybackChangeSet
 from backend.domains.imports.control_store import (
     finish_stage_attempt,
@@ -626,6 +627,7 @@ def start_import_readiness_watcher(run_id: str) -> None:
     threading.Thread(target=_watch_readiness, args=(run_id,), daemon=True).start()
 
 
+@maintenance_memory_slot()
 def run_import_stages(
     run_id: str,
     change_set: PlaybackChangeSet,

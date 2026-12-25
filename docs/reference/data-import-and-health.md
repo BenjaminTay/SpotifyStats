@@ -28,6 +28,8 @@ Spotify 曲目署名的“证据已缓存”和“已应用生效”分别核验
 
 ### 持久批次与运行 API
 
+导入后处理与后台高内存重建按数据库共用维护锁。应用进程和手工恢复进程须使用相同的数据库路径与共享数据卷。重试可能等待正在执行的维护任务，等待期间避免重复发起。锁随文件描述符关闭自动释放，运行时删除锁文件会破坏互斥。
+
 - `POST /api/import/batches` 创建 `snapshot` 或带活动 parent 的 `delta` 接收批次；`PUT /api/import/batches/{id}/files/{name}` 只接受约定文件名和明确的 audio/video 类型。
 - `POST /api/import/batches/{id}/finalize` 在批次锁内重新核对临时文件并原子冻结；同一 manifest 可复用既有不可变版本。执行只读取冻结 packet 或已发布 resolved 全量视图。
 - `GET /api/import/batches/{id}/preflight` 返回绑定该批次与当前活动基线的计划及确认标识；`POST /api/import/batches/{id}/runs` 创建持久运行。相同逻辑请求以 batch、manifest、模式、确认和活动事实栅栏去重。

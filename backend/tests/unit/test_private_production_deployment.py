@@ -74,6 +74,13 @@ def test_container_image_gate_detects_sqlite_payload(tmp_path: Path) -> None:
     assert "nested/fixture.bin" in dirty.stderr
 
 
+def test_production_backend_bounds_ram_and_combined_ram_swap() -> None:
+    compose = yaml.safe_load((PRODUCTION / "compose.yml").read_text())
+    backend = compose["services"]["backend"]
+    assert backend["mem_limit"] == "2g"
+    assert backend["memswap_limit"] == "2816m"
+
+
 def test_production_compose_exposes_only_profile_selected_loopback_ports() -> None:
     compose = yaml.safe_load((PRODUCTION / "compose.yml").read_text())
     services = compose["services"]

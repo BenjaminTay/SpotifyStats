@@ -1,5 +1,7 @@
 """Native page release belongs to successful, serialized maintenance completion."""
 
+import subprocess
+import sys
 import threading
 from functools import lru_cache
 
@@ -9,6 +11,55 @@ import backend.core.job_queue as queue_module
 from backend.core.job_queue import Job, JobQueue
 
 pytestmark = pytest.mark.unit
+
+
+def test_stage_retry_and_heavy_worker_share_process_lock(monkeypatch, tmp_path):
+    from backend.core import db
+    from backend.services import import_stage_service
+
+    database = tmp_path / "stats.db"
+    monkeypatch.setattr(db, "DB_PATH", str(database))
+    queue = JobQueue(max_workers=0)
+    queue._db_path = str(database)
+    monkeypatch.setattr(queue, "_update_db_status", lambda *args, **kwargs: None)
+    # A separate interpreter models a manual docker exec retry. Use a
+    # nonblocking probe so regressions fail without waiting on the parent.
+    probe = """
+import fcntl, sys
+from backend.core.native_memory import maintenance_memory_slot
+acquire = fcntl.flock
+fcntl.flock = lambda fd, flags: acquire(fd, flags | fcntl.LOCK_NB)
+try:
+    with maintenance_memory_slot(sys.argv[1]):
+        pass
+except BlockingIOError:
+    sys.exit(42)
+"""
+
+    def probe_slot():
+        return subprocess.run([sys.executable, "-c", probe, str(database)], timeout=10).returncode
+
+    results = []
+
+    def failed_retry(run_id):
+        results.append(probe_slot())
+        raise RuntimeError("retry interrupted")
+
+    monkeypatch.setattr(import_stage_service, "get_run", failed_retry)
+    with pytest.raises(RuntimeError, match="retry interrupted"):
+        import_stage_service.run_import_stages("run", None, stages=("critical_prewarm",))
+    assert results == [42]
+    assert probe_slot() == 0
+
+    def rebuild(job):
+        results.append(probe_slot())
+        with queue_module.maintenance_memory_slot():
+            results.append("nested")
+
+    queue.register("billboard_snapshot_rebuild", rebuild)
+    assert queue._process_job(Job.create("billboard_snapshot_rebuild", "snapshot", "global"))
+    assert results == [42, 42, "nested"]
+    assert probe_slot() == 0
 
 
 @pytest.mark.parametrize("released", [True, False])

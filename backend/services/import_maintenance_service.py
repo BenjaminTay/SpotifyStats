@@ -11,6 +11,7 @@ from backend.core.db import (
     build_aggregations_for_weeks,
     get_db,
 )
+from backend.core.native_memory import maintenance_memory_slot
 from backend.domains.imports.change_set import PlaybackChangeSet
 from backend.domains.metadata.import_health import build_import_health_report
 from backend.domains.metadata.spotify_refresh import (
@@ -48,6 +49,7 @@ def _progress(progress_callback, message: str, pct: float) -> None:
         progress_callback(message, pct)
 
 
+@maintenance_memory_slot()
 def run_post_streaming_import_maintenance(
     progress_callback=None,
     *,

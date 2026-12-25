@@ -4,6 +4,8 @@ services:
   backend:
     image: ${TCR_REGISTRY:-ccr.ccs.tencentyun.com}/${TCR_NAMESPACE:-teacher-honor}/${API_REPOSITORY:-spotify-stats-api}:${IMAGE_TAG:?请在 .env 中设置 IMAGE_TAG}
     restart: unless-stopped
+    mem_limit: 2g
+    memswap_limit: 2816m
     init: true
     environment:
       PYTHONUNBUFFERED: "1"
