@@ -71,7 +71,7 @@ jobs:
   build_release_images:
     needs: [quality_gate, validate_deployment_profiles]
     name: Build and package release images
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
       artifact_bytes: ${{ steps.artifact.outputs.artifact_bytes }}
