@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Literal
 
+from backend.core.native_memory import maintenance_memory_slot, trim_unused_native_memory
 from backend.models.yearly_review import (
     YearlyReviewFilterContext,
     YearlyReviewGenerationTask,
@@ -227,26 +228,45 @@ class YearlyReviewGenerationCoordinator:
         )
         self._worker.start()
 
-    def _worker_loop(self) -> None:
-        while True:
-            with self._condition:
-                while not self._queue:
-                    self._condition.wait()
+    def _claim_next(self) -> _GenerationTask | None:
+        with self._condition:
+            while self._queue:
                 _priority, _sequence, key, revision = heapq.heappop(self._queue)
                 task = self._tasks.get(key)
                 if task is None or task.state != "queued" or task.queue_revision != revision:
                     continue
                 task.state = "running"
                 task.started_at = _now()
+                return task
+        return None
 
+    def _worker_loop(self) -> None:
+        while True:
+            with self._condition:
+                self._condition.wait_for(lambda: bool(self._queue))
+
+            # Never hold the coordinator mutex while waiting for an import.
+            # Pick the year only after admission so foreground promotion and
+            # exact cache hits still work while another process owns the slot.
+            task = None
             try:
-                refreshed = self._refresh(task.prepared)
-                if refreshed.cache_key != task.prepared.cache_key:
-                    self._finish_failed(task, "source_revision_changed")
-                    self._enqueue_prepared(refreshed, foreground=task.priority < -10_000)
-                    continue
-                result = self._build(task.prepared)
+                with maintenance_memory_slot():
+                    task = self._claim_next()
+                    if task is None:
+                        continue
+                    refreshed = self._refresh(task.prepared)
+                    if refreshed.cache_key != task.prepared.cache_key:
+                        self._finish_failed(task, "source_revision_changed")
+                        self._enqueue_prepared(refreshed, foreground=task.priority < -10_000)
+                        continue
+                    result = self._build(task.prepared)
+                    trim_unused_native_memory()
             except Exception:
+                # A lock-file error must also wake waiters and allow a retry.
+                if task is None:
+                    task = self._claim_next()
+                    if task is None:
+                        continue
                 logger.exception("Yearly Review generation failed for %d", task.prepared.year)
                 self._finish_failed(task, "generation_failed")
                 continue

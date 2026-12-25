@@ -3,10 +3,13 @@ from __future__ import annotations
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
 
+from backend.core import db
+from backend.core.native_memory import maintenance_memory_slot
 from backend.services import home_service
 
 pytestmark = pytest.mark.unit
@@ -164,6 +167,9 @@ def test_revision_miss_serves_last_good_while_exact_snapshot_rebuilds(monkeypatc
 
     assert home_service._lkg_snapshot_path(context).name.startswith("lkg-home-facts-v4-")
 
+    monkeypatch.setattr(
+        home_service, "_cache_parts", lambda _: ("{}", "rev-2", "facts", 1, "yearly")
+    )
     first = home_service._get_home_overview_cached("{}", "rev-1", "facts", 1, "yearly")
     home_service._get_home_overview_cached.cache_clear()
     stale = home_service._get_home_overview_cached("{}", "rev-2", "facts", 1, "yearly")
@@ -181,3 +187,44 @@ def test_revision_miss_serves_last_good_while_exact_snapshot_rebuilds(monkeypatc
             break
         time.sleep(0.01)
     assert calls == 2 and not rebuilding
+
+
+def test_queued_home_refresh_drops_obsolete_revision_before_opening_db(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "stats.db"))
+    monkeypatch.setattr(home_service, "_HOME_SNAPSHOT_DIR", tmp_path)
+    waiting = threading.Event()
+    opened = []
+
+    @contextmanager
+    def observed_slot():
+        waiting.set()
+        with maintenance_memory_slot():
+            yield
+
+    def unexpected_db(**kwargs):
+        opened.append(kwargs)
+        raise AssertionError("Obsolete rebuild opened a source connection")
+
+    monkeypatch.setattr(home_service, "maintenance_memory_slot", observed_slot)
+    monkeypatch.setattr(home_service, "get_db", unexpected_db)
+    parts = ["context", "old", "day", "0", "year"]
+    monkeypatch.setattr(home_service, "_cache_parts", lambda _: parts)
+    exact_path = home_service._snapshot_path(tuple(parts))
+    lkg = tmp_path / "last-good.json"
+    lkg.write_text("original")
+    with maintenance_memory_slot():
+        home_service._start_snapshot_rebuild(
+            exact_path=exact_path, lkg_path=lkg, context=SimpleNamespace()
+        )
+        assert waiting.wait(2)
+        parts[1] = "new"
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        with home_service._rebuild_guard:
+            if exact_path not in home_service._rebuild_paths:
+                break
+        time.sleep(0.01)
+    assert exact_path not in home_service._rebuild_paths
+    assert not opened
+    assert not exact_path.exists()
+    assert lkg.read_text() == "original"

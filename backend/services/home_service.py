@@ -9,6 +9,7 @@ import logging
 import os
 import threading
 import uuid
+from contextlib import closing
 from datetime import date, datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -19,6 +20,7 @@ from pydantic import ValidationError
 from backend.core.access_surface import public_readonly_db_guard_active, snapshot_unavailable
 from backend.core.cache import singleflight
 from backend.core.db import DB_PATH, get_db
+from backend.core.native_memory import maintenance_memory_slot
 from backend.domains.billboard.persistent_cache import (
     build_cache_context,
     load_persisted_snapshot,
@@ -136,18 +138,22 @@ def _start_snapshot_rebuild(
         _rebuild_paths.add(exact_path)
 
     def rebuild() -> None:
-        conn = get_db(readonly=True)
         try:
-            _restore_billboard_preview(context)
-            payload = build_home_overview(conn, context)
-            payload["cache_state"] = "fresh"
-            payload["snapshot"] = _publication_state(exact_path)
-            _write_snapshot(exact_path, payload)
-            _write_snapshot(lkg_path, payload)
+            # Wait before opening a connection. A newer import or the scheduled
+            # Billboard publisher may already have replaced this target.
+            with maintenance_memory_slot():
+                if _snapshot_path(tuple(str(part) for part in _cache_parts(context))) != exact_path:
+                    return
+                with closing(get_db(readonly=True)) as conn:
+                    _restore_billboard_preview(context)
+                    payload = build_home_overview(conn, context)
+                    payload["cache_state"] = "fresh"
+                    payload["snapshot"] = _publication_state(exact_path)
+                    _write_snapshot(exact_path, payload)
+                    _write_snapshot(lkg_path, payload)
         except Exception:
             logger.exception("Home overview snapshot rebuild failed")
         finally:
-            conn.close()
             with _rebuild_guard:
                 _rebuild_paths.discard(exact_path)
             _get_home_overview_cached.cache_clear()

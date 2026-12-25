@@ -4,7 +4,7 @@ import logging
 import threading
 
 from backend.core.db import get_db, load_plays, load_plays_for_artists
-from backend.core.native_memory import trim_unused_native_memory
+from backend.core.native_memory import maintenance_memory_slot, trim_unused_native_memory
 from backend.domains.account_archive.overview import get_archive_overview
 from backend.domains.settings.repository import SETTINGS_DEFAULTS, SettingsRepository
 from backend.services.analysis_stats_service import get_analysis_charts, get_analysis_stats
@@ -69,6 +69,7 @@ def _configured_warmup_filters(conn) -> tuple[dict, dict]:
     return play, billboard
 
 
+@maintenance_memory_slot()
 def warm_common_caches(*, mode: str = "full") -> None:
     """Prime expensive default caches used by first-page navigation."""
     # Restore the persisted last-known-good home snapshot before starting any
@@ -126,9 +127,7 @@ def warm_common_caches(*, mode: str = "full") -> None:
     finally:
         conn.close()
 
-    # Persist the latest deterministic Yearly Review artifact after shared
-    # playback/Billboard caches are warm. This runs inside the existing daemon
-    # warmup thread and never blocks application startup.
+    # Hand off the report without waiting for its worker to acquire our slot.
     from backend.services.yearly_review_service import prewarm_latest_yearly_review
 
     prewarm_latest_yearly_review()

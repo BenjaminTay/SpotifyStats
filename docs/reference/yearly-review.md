@@ -49,6 +49,7 @@ V2 的 `schema_version` 与 `content_version` 分开治理：前者只描述对�
 - 最终 artifact 可以压缩持久化，但必须使用独立 sidecar SQLite，完整 cache key 继续包含稳定播放事实 revision、过滤指纹、content version、策略和元数据 revision；不得使用 SQLite main/WAL 物理 mtime 让无关写入造成缓存抖动，不得用旧 key 或近似 key 返回 stale 报告。
 - 持久缓存损坏时必须自动视为 miss 并重算。
 - 年度生成使用 `yearly_review_generation_v1`：相同精确 key 只允许一个任务，不同年份的缓存命中不得被冷构建阻塞；单工作线程优先生成当前年份，其余真实可用年份从近到远排队，revision 漂移时不得写入旧 key，失败只公开稳定错误码且可重试，终态任务表必须有界。
+- 年度冷构建和导入后维护按数据库串行。启动预热提交默认年份后即返回，工作线程等待维护锁时保留任务的排队状态，仍可提升前台年份。获得锁后重新核验来源版本，再构建并发布；已生成的精确结果可直接读取。
 - 设置变更、流式导入与应用启动继续预建最新默认年份；Desktop/Compact/Phone 进入年度总结后按当前完整筛选上下文批量预建全部可用年份。
 - 性能优化不得改变统计口径或让浏览器静默吞掉本地 API 超时。
 - 内容和策略版本分别由[versions](../../backend/domains/yearly_review/versions.py)和[policies](../../backend/domains/yearly_review/policies.py)定义；probe 除公开文案、封面/深链、YTD 措辞、精选证据、结语去重和阶段状态外，还必须验证跨章节歌曲 identity、艺人占比分母、未完整月份以及完整年缺失基线时的共同区间比较。

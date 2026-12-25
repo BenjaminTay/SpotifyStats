@@ -2,8 +2,13 @@ from __future__ import annotations
 
 import threading
 import time
+from contextlib import contextmanager
+from types import SimpleNamespace
 
+from backend.core import db
+from backend.core.native_memory import maintenance_memory_slot
 from backend.models.yearly_review import YearlyReviewFilterContext
+from backend.services import yearly_review_generation, yearly_review_service
 from backend.services.yearly_review_generation import (
     PreparedYearlyReview,
     YearlyReviewGenerationCoordinator,
@@ -51,6 +56,55 @@ def _prepared(year: int, context: YearlyReviewFilterContext, revision: str):
         cache_key=f"{year}-{revision}",
         db_revision=revision,
     )
+
+
+def test_import_serializes_yearly_builds_without_blocking_warmup_or_promotion(
+    monkeypatch, tmp_path
+):
+    context = _context()
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "stats.db"))
+    waiting = threading.Event()
+    order = []
+
+    @contextmanager
+    def observed_slot():
+        waiting.set()
+        with maintenance_memory_slot():
+            yield
+
+    monkeypatch.setattr(yearly_review_generation, "maintenance_memory_slot", observed_slot)
+
+    def build(item):
+        order.append(item.year)
+        return {"year": item.year}
+
+    coordinator = YearlyReviewGenerationCoordinator(
+        prepare=lambda year, ctx: _prepared(year, ctx, "r1"),
+        refresh=lambda item: item,
+        build=build,
+        is_ready=lambda key: key == "2022-r1",
+    )
+    monkeypatch.setattr(yearly_review_service, "_generation_coordinator", coordinator)
+    monkeypatch.setattr(
+        yearly_review_service,
+        "get_yearly_review_available_years",
+        lambda: SimpleNamespace(latest_year=2026),
+    )
+    monkeypatch.setattr(
+        yearly_review_service, "build_default_yearly_review_context", lambda: context
+    )
+
+    # Startup owns the same slot as an import retry. It must not wait for
+    # the report worker, which can only run after this thread leaves.
+    with maintenance_memory_slot():
+        assert yearly_review_service.prewarm_latest_yearly_review() == 2026
+        assert waiting.wait(timeout=2)
+        assert coordinator.status(2026, context).state == "queued"
+        assert coordinator.enqueue(2024, context, foreground=True).state == "queued"
+        assert coordinator.get_or_build(2022, context) == {"year": 2022}
+        assert order == [2022]
+    _wait_until(lambda: coordinator.status(2026, context).state == "ready", timeout=3)
+    assert order == [2022, 2024, 2026]
 
 
 def test_exact_task_is_deduplicated_and_foreground_promotes_queue() -> None:

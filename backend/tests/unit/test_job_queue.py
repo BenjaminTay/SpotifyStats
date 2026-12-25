@@ -621,6 +621,48 @@ def test_get_job_queue_singleton():
     assert q1 is q2
 
 
+def test_import_waiters_stay_pending_while_network_lane_runs(temp_db, monkeypatch):
+    from contextlib import contextmanager
+
+    waiting = threading.Event()
+    started = threading.Event()
+    cover_done = threading.Event()
+    slot = job_queue_module.maintenance_memory_slot
+
+    @contextmanager
+    def observed_slot(path):
+        waiting.set()
+        with slot(path):
+            yield
+
+    monkeypatch.setattr(job_queue_module, "maintenance_memory_slot", observed_slot)
+    q = JobQueue(max_workers=3)
+    q.register("billboard_snapshot_rebuild", lambda job: started.set())
+    q.register("cover_download", lambda job: cover_done.set())
+    q.start(temp_db)
+    try:
+        with slot(temp_db):
+            job = Job.create("billboard_snapshot_rebuild", "billboard", "default")
+            q.enqueue(job)
+            assert waiting.wait(timeout=2)
+            q.enqueue(Job.create("cover_download", "album", "1"))
+            assert cover_done.wait(timeout=2)
+            assert not started.is_set()
+            with sqlite3.connect(temp_db) as conn:
+                row = conn.execute(
+                    "SELECT status,attempts FROM background_jobs WHERE job_id=?", (job.job_id,)
+                ).fetchone()
+                assert row == ("pending", 0)
+        assert started.wait(timeout=2)
+        q.wait_until_idle()
+    finally:
+        q.stop()
+    with sqlite3.connect(temp_db) as conn:
+        assert conn.execute(
+            "SELECT status,attempts FROM background_jobs WHERE job_id=?", (job.job_id,)
+        ).fetchone() == ("done", 1)
+
+
 def test_cpu_heavy_jobs_are_serialized_across_workers(temp_db):
     active = 0
     max_active = 0

@@ -1,8 +1,10 @@
 """Native page release belongs to successful, serialized maintenance completion."""
 
+import select
 import subprocess
 import sys
 import threading
+from contextlib import contextmanager
 from functools import lru_cache
 
 import pytest
@@ -60,6 +62,51 @@ except BlockingIOError:
     assert queue._process_job(Job.create("billboard_snapshot_rebuild", "snapshot", "global"))
     assert results == [42, 42, "nested"]
     assert probe_slot() == 0
+
+
+def test_worker_resumes_after_external_import_process_exits(monkeypatch, tmp_path):
+    database = tmp_path / "stats.db"
+    owner = """
+import sys
+from backend.core.native_memory import maintenance_memory_slot
+with maintenance_memory_slot(sys.argv[1]):
+    print("locked", flush=True)
+    sys.stdin.read()
+"""
+    waiting = threading.Event()
+    started = threading.Event()
+    slot = queue_module.maintenance_memory_slot
+
+    @contextmanager
+    def observed_slot(path):
+        waiting.set()
+        with slot(path):
+            yield
+
+    monkeypatch.setattr(queue_module, "maintenance_memory_slot", observed_slot)
+    queue = JobQueue(max_workers=0)
+    queue._db_path = str(database)
+    monkeypatch.setattr(queue, "_update_db_status", lambda *args, **kwargs: None)
+    queue.register("music_search_snapshot_rebuild", lambda job: started.set())
+    job = Job.create("music_search_snapshot_rebuild", "snapshot", "global")
+    worker = threading.Thread(target=queue._process_job, args=(job,), daemon=True)
+    with subprocess.Popen(
+        [sys.executable, "-c", owner, str(database)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    ) as child:
+        try:
+            assert select.select([child.stdout], [], [], 10)[0]
+            assert child.stdout.readline() == b"locked\n"
+            worker.start()
+            assert waiting.wait(2)
+            assert not started.is_set()
+        finally:
+            child.terminate()
+            child.wait(timeout=5)
+    worker.join(timeout=3)
+    assert started.is_set() and not worker.is_alive()
+    assert job.attempts == 1
 
 
 @pytest.mark.parametrize("released", [True, False])

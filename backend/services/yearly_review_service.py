@@ -18,6 +18,7 @@ from typing import Any
 
 from backend.core.cache import singleflight
 from backend.core.db import get_db
+from backend.core.native_memory import maintenance_memory_slot
 from backend.domains.billboard.year_end import YEAR_END_SEMANTICS_VERSION
 from backend.domains.metadata.artist_languages import artist_language_fact_revision
 from backend.domains.metadata.release_dates import RELEASE_DATE_POLICY_VERSION, precision_expression
@@ -765,12 +766,17 @@ def build_default_yearly_review_context() -> YearlyReviewFilterContext:
         conn.close()
 
 
+@maintenance_memory_slot()
 def prewarm_latest_yearly_review() -> int | None:
-    """Persist the latest report in a background-safe, exact-key cache."""
+    """Request background generation of the latest default report."""
     available = get_yearly_review_available_years()
     if available.latest_year is None:
         return None
-    get_yearly_review(available.latest_year, build_default_yearly_review_context())
+    # Full startup warmup already owns the maintenance slot. Waiting for
+    # a different thread to build the report here would deadlock the worker.
+    _generation_coordinator.enqueue(
+        available.latest_year, build_default_yearly_review_context(), foreground=False
+    )
     return available.latest_year
 
 
@@ -836,7 +842,7 @@ def start_yearly_review_prewarm_thread() -> threading.Thread | None:
             try:
                 year = prewarm_latest_yearly_review()
                 if year is not None:
-                    logger.info("Yearly Review persistent cache prewarmed for %d", year)
+                    logger.info("Yearly Review persistent prewarm requested for %d", year)
             except Exception:
                 logger.exception("Yearly Review persistent cache prewarm failed")
 

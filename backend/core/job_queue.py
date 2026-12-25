@@ -704,25 +704,14 @@ class JobQueue:
             self._release_target(job)
             return False
         job.attempts += 1
-        self._update_db_status(job.job_id, "running", attempts=job.attempts)
         try:
-            cpu_heavy = job.job_type in {
-                "artist_identity_rebuild",
-                "track_credit_rebuild",
-                "playback_import_maintenance",
-                "music_search_snapshot_rebuild",
-                "billboard_snapshot_rebuild",
-                "analysis_snapshot_rebuild",
-                "community_snapshot_rebuild",
-                "account_archive_snapshot_rebuild",
-                "governance_snapshot_rebuild",
-                "artist_rank_context_rebuild",
-                "versus_rank_context_rebuild",
-                "startup_cache_warmup",
-            }
+            cpu_heavy = job.job_type in _CRITICAL_JOB_TYPES
             gate = self._cpu_heavy_gate if cpu_heavy else nullcontext()
             slot = maintenance_memory_slot(self._db_path) if cpu_heavy else nullcontext()
             with gate, slot:
+                # Other processes can hold the slot for minutes. Until admitted
+                # this is still pending work, including for crash recovery.
+                self._update_db_status(job.job_id, "running", attempts=job.attempts)
                 handler(job)
                 # Full startup warmup already trims at its own completion boundary.
                 # Hold the gate until freed maintenance pages have been returned.
