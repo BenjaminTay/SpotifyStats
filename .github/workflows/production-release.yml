@@ -248,6 +248,17 @@ jobs:
             "$SERVER_USER@$SERVER_HOST" \
             'chmod 700 /opt/spotify-stats/bootstrap-current-release-images.sh /opt/spotify-stats/prepare-local-release-images.sh /opt/spotify-stats/activate-release-images.sh'
 
+      - name: Reserve server disk window against weekly backup
+        id: reserve_disk
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+        run: |
+          ssh -p "$SERVER_PORT" -i "$RUNNER_TEMP/spotify-stats-deploy-key" \
+            "$SERVER_USER@$SERVER_HOST" \
+            "flock -x -w 900 /opt/spotify-stats touch /opt/spotify-stats/.deploy-pending-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
       - name: Bootstrap current production images into shared CAS
         env:
           SERVER_HOST: ${{ secrets.SERVER_HOST }}
@@ -344,7 +355,7 @@ jobs:
             set-showcase-access-mode.sh \
             validate-deployment-config.sh preflight-music-search.sh \
             validate-music-search-preflight.py music_search_preflight_capacity.py \
-            verify-music-search-runtime.py image_transport.py \
+            verify-music-search-runtime.py release_gc.py image_transport.py \
             load-release-images.sh publish-release-images.sh \
             transfer-image-artifact.sh prepare-local-release-images.sh \
             bootstrap-current-release-images.sh activate-release-images.sh cleanup-release-files.py README.md
@@ -421,6 +432,27 @@ jobs:
           ssh -p "$SERVER_PORT" -i "$RUNNER_TEMP/spotify-stats-deploy-key" \
             "$SERVER_USER@$SERVER_HOST" \
             "sudo -n python3 /opt/spotify-stats/cleanup-release-files.py --revision '$GITHUB_SHA' --apply"
+
+      - name: Retire unused SpotifyStats images and CAS blobs
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+        run: |
+          ssh -p "$SERVER_PORT" -i "$RUNNER_TEMP/spotify-stats-deploy-key" \
+            "$SERVER_USER@$SERVER_HOST" \
+            "cd /opt/spotify-stats && python3 release_gc.py --revision '$GITHUB_SHA' --apply"
+
+      - name: Release weekly backup reservation
+        if: always() && steps.reserve_disk.outcome == 'success'
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+        run: |
+          ssh -p "$SERVER_PORT" -i "$RUNNER_TEMP/spotify-stats-deploy-key" \
+            "$SERVER_USER@$SERVER_HOST" \
+            "rm -f -- /opt/spotify-stats/.deploy-pending-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
       - name: Record bounded deployment job total
         if: always()

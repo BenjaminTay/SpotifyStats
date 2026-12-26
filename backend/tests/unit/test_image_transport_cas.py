@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -330,3 +331,109 @@ def test_release_activation_keeps_loadable_current_and_previous(tmp_path: Path) 
     assert Path(state["current"]["archive_path"]).is_file()
     assert Path(state["previous"]["archive_path"]).is_file()
     assert len(list((releases / "records").iterdir())) == 2
+
+
+@pytest.fixture
+def release_cache(tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "image_transport", image_transport)
+    monkeypatch.syspath_prepend(str(MODULE_PATH.parent))
+    import release_gc as gc
+
+    root = tmp_path
+    (root / ".env").write_text("TCR_REGISTRY=example.org\nTCR_NAMESPACE=stats\n")
+    (root / "backups").mkdir()
+    releases = root / "releases"
+    known = {}
+    for slot, char in (("previous", "a"), ("current", "b")):
+        sha = char * 40
+        artifact, digest = _artifact(tmp_path / sha, sha, "release")
+        staging = releases / "incoming" / sha / "release"
+        _stage_metadata(artifact, staging)
+        image_transport.plan_transfer(staging, releases, sha, "release", digest)
+        _upload_missing(artifact, staging)
+        manifest = image_transport.materialize(staging, releases, sha, "release", digest)
+        ids = {image["role"]: image["config_digest"] for image in manifest["images"]}
+        image_transport.record_load(
+            staging, releases, sha, "release", digest, ids["api"], ids["web"]
+        )
+        image_transport.activate_release(releases, sha, digest)
+        shutil.rmtree(staging)
+        (root / f".{slot}-image-tag").write_text(sha)
+        for role, repo in gc.repositories(root).items():
+            known[f"{repo}:{sha}"] = (ids[role], set(), sha)
+    old = "c" * 40
+    alias = image_transport.expected_transport_refs(old)["api"]
+    ref = f"{gc.repositories(root)['api']}:{old}"
+    known[alias] = known[ref] = ("old-id", {alias, ref}, old)
+    commands = []
+
+    def docker(*args):
+        if args[:2] == ("image", "ls"):
+            return "\n".join([*known, "other/app:" + old, ref + "-other"])
+        assert args[:3] == ("image", "rm", "--no-prune")
+        commands.append(args[3:])
+
+    monkeypatch.setattr(gc, "docker", docker)
+    monkeypatch.setattr(gc, "image_metadata", known.__getitem__)
+    monkeypatch.setattr(gc, "container_images", lambda: {"running"})
+    return gc, root, known, alias, ref, commands
+
+
+def test_project_retirement_only_unlinks_expired_unreferenced_digests(release_cache, monkeypatch):
+    gc, root, known, alias, ref, commands = release_cache
+    cache = root / "releases/blobs/sha256"
+    retained = set(cache.iterdir())
+    body = b"unused"
+    orphan = cache / hashlib.sha256(body).hexdigest()
+    orphan.write_bytes(body)
+    foreign = cache / "other-project"
+    foreign.write_bytes(body)
+    link = cache / ("d" * 64)
+    link.symlink_to(foreign)
+    sha = "b" * 40
+    assert gc.collect(root, sha)["blobs"] == 0
+    now = gc.time.time()
+    monkeypatch.setattr(gc.time, "time", lambda: now + 3 * 86400)
+    preview = gc.collect(root, sha)
+    assert preview["tags"] == [alias, ref] and preview["blobs"] == 1
+    assert orphan.exists() and not commands
+    result = gc.collect(root, sha, True)
+    assert result["cas_removed_bytes"] == len(body) and not orphan.exists()
+    assert commands == [(alias, ref)]
+    assert link.is_symlink() and foreign.exists() and all(p.exists() for p in retained)
+
+
+@pytest.mark.parametrize("reason", ["container", "alias", "label", "mismatch"])
+def test_retirement_does_not_untag_shared_or_ambiguous_images(release_cache, monkeypatch, reason):
+    gc, root, known, alias, ref, commands = release_cache
+    if reason == "container":
+        monkeypatch.setattr(gc, "container_images", lambda: {"old-id"})
+    elif reason == "alias":
+        known[ref][1].add("unrelated/app:latest")
+    elif reason == "label":
+        known[ref] = ("old-id", {ref, alias}, "f" * 40)
+    else:
+        known[alias] = ("other-id", {alias}, "c" * 40)
+    assert not gc.collect(root, "b" * 40, True)["tags"]
+    assert not commands
+
+
+def test_bad_recovery_material_or_concurrent_transfer_stops_retirement(release_cache):
+    gc, root, known, alias, ref, commands = release_cache
+    releases = root / "releases"
+    sha = "b" * 40
+    path = releases / "incoming" / ("d" * 40) / "release"
+    path.mkdir(parents=True)
+    assert "skipped" in gc.collect(root, sha, True)
+    path.rmdir()
+    with (releases / "locks/cas.lock").open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with pytest.raises(BlockingIOError):
+            gc.collect(root, sha, True)
+    previous = image_transport.read_state(releases)["previous"]
+    Path(previous["archive_path"]).write_bytes(b"bad")
+    with pytest.raises(ValueError, match="archive"):
+        gc.collect(root, sha, True)
+    assert not commands

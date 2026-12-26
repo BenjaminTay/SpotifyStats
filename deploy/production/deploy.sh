@@ -48,6 +48,11 @@ done
 cd "$DEPLOY_DIR"
 umask 077
 
+# Keep the directory lock through online backup, cutover, verification and rollback.
+# The named pre-release snapshot runs inside this critical section.
+exec 9<"$DEPLOY_DIR"
+flock -x -w 900 9 || { echo "等待 SpotifyStats 发布/周备份锁超时" >&2; exit 1; }
+
 if [[ ! "$NEW_TAG" =~ ^[0-9a-f]{7,64}$ ]]; then
   usage
   exit 2

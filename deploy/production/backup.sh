@@ -19,6 +19,23 @@ compose() {
 mkdir -p backups
 chmod 700 backups
 if [[ "${1:-}" == "--scheduled" ]]; then
+  # The parent shell owns fd 9 through backup, gzip and rotation. CI reserves
+  # the transfer window under this same lock before it starts uploading.
+  exec 9<"$DEPLOY_DIR"
+  python3 - <<'PY'
+import fcntl
+import signal
+import time
+from pathlib import Path
+
+signal.alarm(3600)
+while True:
+    fcntl.flock(9, fcntl.LOCK_EX)
+    if not any(p.stat().st_mtime > time.time() - 40 * 60 for p in Path(".").glob(".deploy-pending-*")):
+        break
+    fcntl.flock(9, fcntl.LOCK_UN)
+    time.sleep(10)
+PY
   # The daily maintenance timer makes one backup per Sunday-to-Saturday week.
   # A missed Sunday is caught up on the next daily run.
   due="$(python3 - "$DEPLOY_DIR/backups" <<'PY'

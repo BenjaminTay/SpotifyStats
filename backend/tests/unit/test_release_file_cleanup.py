@@ -483,3 +483,51 @@ def test_release_preview_and_application_share_scope(tmp_path, monkeypatch, caps
     module.main()
     assert json.loads(capsys.readouterr().out)["execution"]["compression_saved_bytes"] > 0
     assert path.with_suffix(".db.gz").exists() and not path.exists()
+
+
+def test_weekly_backup_waits_for_deployment_then_rechecks_rotation(tmp_path):
+    import fcntl
+
+    script = tmp_path / "backup.sh"
+    shutil.copyfile(SOURCE.parent / "backup.sh", script)
+    (tmp_path / ".env").touch()
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    deploy = (SOURCE.parent / "deploy.sh").read_text()
+    assert (
+        deploy.index('exec 9<"$DEPLOY_DIR"')
+        < deploy.index("flock -x -w 900 9")
+        < deploy.index("SPOTIFY_STATS_BACKUP_NAME=")
+    )
+    lock = os.open(tmp_path, os.O_RDONLY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with subprocess.Popen(
+            ["bash", str(script), "--scheduled"], stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        ) as child:
+            try:
+                with pytest.raises(subprocess.TimeoutExpired):
+                    child.wait(timeout=0.4)
+                (backups / "spotify-stats-20261226T020000Z.db.gz").touch()
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+            stdout, stderr = child.communicate(timeout=5)
+            assert child.returncode == 0, stderr
+    finally:
+        os.close(lock)
+
+
+def test_retirement_runs_only_after_successful_retention_and_staging_cleanup():
+    workflow = (SOURCE.parents[2] / ".github/workflows/production-release.yml").read_text()
+    assert (
+        workflow.index("id: reserve_disk")
+        < workflow.index("Transfer only missing CAS")
+        < workflow.index("Deploy commit")
+        < workflow.index("Activate CAS current")
+        < workflow.index("Clean successful release staging")
+        < workflow.index("release_gc.py --revision")
+        < workflow.index("Release weekly backup reservation")
+    )
+    assert "always() && steps.reserve_disk.outcome == 'success'" in workflow
+    assert "release_gc.py image_transport.py" in workflow
+    assert "image prune" not in workflow and "system prune" not in workflow

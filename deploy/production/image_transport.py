@@ -1023,13 +1023,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                 arguments.web_ref,
             )
         elif arguments.command == "plan":
-            result = plan_transfer(
-                arguments.staging,
-                arguments.releases_root,
-                arguments.revision,
-                arguments.mode,
-                arguments.manifest_sha256,
-            )
+            # Serialize planning against retirement. Our incoming directory then
+            # protects all planned hits while shards are in flight, including retries.
+            locks = arguments.releases_root / "locks"
+            locks.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with (locks / "cas.lock").open("a+b") as lock:
+                fcntl.flock(lock, fcntl.LOCK_SH)
+                os.utime(arguments.staging, None)
+                result = plan_transfer(
+                    arguments.staging,
+                    arguments.releases_root,
+                    arguments.revision,
+                    arguments.mode,
+                    arguments.manifest_sha256,
+                )
         elif arguments.command == "materialize":
             result = materialize(
                 arguments.staging,
