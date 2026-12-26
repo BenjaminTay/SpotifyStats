@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml  # type: ignore[import-untyped]
@@ -427,6 +428,27 @@ def test_capacity_helpers_use_memavailable_and_four_database_copies() -> None:
     )
     assert module.required_disk_bytes(10) == 1024**3
     assert module.required_disk_bytes(512 * 1024**2) == 2 * 1024**3
+
+
+def test_release_space_counts_backup_and_staging_copy_before_writing(tmp_path, monkeypatch):
+    path = PRODUCTION / "music_search_preflight_capacity.py"
+    spec = importlib.util.spec_from_file_location("music_search_preflight_capacity", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    (tmp_path / "data").mkdir()
+    db = tmp_path / "data/spotify_stats.db"
+    with db.open("wb") as handle:
+        handle.truncate(1401888768)
+    sample = SimpleNamespace(free=2 * db.stat().st_size + 5178 * 1024**2)
+    monkeypatch.setattr(module.shutil, "disk_usage", lambda p: sample)
+    with pytest.raises(SystemExit, match="short by 170 MiB"):
+        module.check_release_space(tmp_path)
+    sample.free = 6 * db.stat().st_size
+    module.check_release_space(tmp_path)
+    deploy = (PRODUCTION / "deploy.sh").read_text()
+    assert deploy.index("check_release_space(Path") < deploy.index("SPOTIFY_STATS_BACKUP_NAME=")
 
 
 def test_capacity_helper_can_parse_macos_vm_stat() -> None:

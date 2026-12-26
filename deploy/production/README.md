@@ -173,6 +173,10 @@ docker compose -f compose.yml exec -T backend python scripts/backfill_cover_thum
 
 `cleanup-release-files.py` 默认只预览，加 `--apply` 才删除。每天服务以root执行清理以正确识别所有进程占用，再以发布账号执行周备份；同时持发布/维护锁，打开文件和非空WAL跳过。手动可执行 `sudo python3 /opt/spotify-stats/cleanup-release-files.py`；默认读取当前 `.current-image-tag`，也可显式传 `--revision <完整SHA>`。正式workflow仍在部署成功、CAS状态激活及上传暂存收尾后调用同一工具。
 
+正式发布在传输镜像前运行 `cleanup-release-files.py --prepare-release <目标完整SHA> --apply`，沿用上述48小时规则，并额外保护目标版本的清单与上传包。去掉 `--apply` 可以预览过期文件和候选压缩文件。已保留的发布前主库副本仅在文件关闭、无旁路文件、无硬链接、临时空间充足且不存在同名归档时压缩。解压逐字节比对且确认原件未变化后才用 `.db.gz` 替换，保留原时间。发布暂存目录存在时拒绝准备。同版本重跑及缺少版本标签的旧环境跳过本次前置清理。每日维护与发布后清理各自沿用原时机。
+
+准备镜像后、创建发布备份前，按主库文件大小预留在线备份和暂存副本，再加搜索预检要求的空间（主库的4倍，至少1 GiB）。不足时在停服前报告缺口。运行中主库可能增长，后续仍以实际副本的两次容量检查为准。
+
 脚本或timer修改后须重新运行安装器并用 `systemctl cat spotify-stats-backup.service spotify-stats-backup.timer` 核对。不要用任意目录名或整盘日期匹配代替明确的完成标记；重要操作临时创建的人工保护点完成后移入该操作的 `recovery/` 或明确清除，避免散落在备份根目录。
 
 压缩快照恢复时先 `gzip -dk -- /绝对路径/备份.db.gz` 解压，再按现有恢复流程执行。不得压缩运行库或用单库覆盖联合恢复点。

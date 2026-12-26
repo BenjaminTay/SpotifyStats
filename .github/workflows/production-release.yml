@@ -239,6 +239,7 @@ jobs:
             --delay-updates --timeout=300 \
             -e "ssh -p $SERVER_PORT -i $RUNNER_TEMP/spotify-stats-deploy-key" \
             deploy/production/image_transport.py \
+            deploy/production/cleanup-release-files.py \
             deploy/production/bootstrap-current-release-images.sh \
             deploy/production/prepare-local-release-images.sh \
             deploy/production/activate-release-images.sh \
@@ -263,6 +264,10 @@ jobs:
             echo "::notice::Legacy current images have no revision labels; this rollout keeps registry rollback and starts CAS retention with the first labeled release."
           elif [[ "$bootstrap_status" -ne 0 ]]; then
             exit "$bootstrap_status"
+          else
+            ssh -p "$SERVER_PORT" -i "$RUNNER_TEMP/spotify-stats-deploy-key" \
+              "$SERVER_USER@$SERVER_HOST" \
+              "sudo -n python3 /opt/spotify-stats/cleanup-release-files.py --prepare-release '$GITHUB_SHA' --apply"
           fi
 
       - name: Transfer only missing CAS blobs and load release images

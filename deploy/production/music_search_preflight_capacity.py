@@ -22,6 +22,18 @@ def required_disk_bytes(database_bytes: int) -> int:
     return max(GIB, max(0, database_bytes) * DISK_COPY_MULTIPLIER)
 
 
+def check_release_space(deploy_dir: Path) -> None:
+    """Estimate the peak before making the online backup and its staged copy."""
+    database = deploy_dir / "data/spotify_stats.db"
+    size = database.stat().st_size
+    free = shutil.disk_usage(deploy_dir / "backups").free
+    required = 2 * size + required_disk_bytes(size)
+    print(f"Before release backup: free={free // MIB} MiB required={required // MIB} MiB")
+    if free < required:
+        missing = (required - free + MIB - 1) // MIB
+        raise SystemExit(f"Insufficient release space before backup: short by {missing} MiB")
+
+
 def parse_mem_available_bytes(meminfo: str) -> int:
     for line in meminfo.splitlines():
         key, separator, raw_value = line.partition(":")

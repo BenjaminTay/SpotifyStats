@@ -1,3 +1,4 @@
+import gzip
 import importlib.util
 import json
 import os
@@ -70,7 +71,9 @@ def test_apply_skips_open_files_and_nonempty_wal(tmp_path, monkeypatch):
     monkeypatch.setattr(
         module.subprocess,
         "run",
-        lambda args, **kw: SimpleNamespace(returncode=0 if str(busy) in args else 1),
+        lambda args, **kw: SimpleNamespace(
+            returncode=0 if str(busy) in args else 1, stdout=b"", stderr=b""
+        ),
     )
     result = module.apply_plan(module.plan(root, "a" * 40, NOW))
     assert str(busy) in result["skipped"] and str(wal_db) in result["skipped"]
@@ -108,9 +111,14 @@ def test_missing_recovery_archive_refuses_cleanup(tmp_path):
         module.plan(root, "a" * 40, NOW)
 
 
-def test_workflow_packages_helper_and_cleans_only_after_success():
+def test_workflow_prepares_before_transfer_and_still_cleans_after_success():
     root = SOURCE.parents[2]
     workflow = (root / ".github/workflows/production-release.yml").read_text()
+    assert (
+        workflow.index("deploy/production/cleanup-release-files.py", workflow.index("rsync "))
+        < (workflow.index("--prepare-release '$GITHUB_SHA' --apply"))
+        < workflow.index("Transfer only missing CAS blobs")
+    )
     assert "activate-release-images.sh cleanup-release-files.py README.md" in workflow
     assert workflow.index("Clean obsolete generated release files") > workflow.index(
         "Activate CAS current and previous retention after successful deploy"
@@ -154,7 +162,11 @@ def test_tmp_sqlite_sidecars_are_removed_with_database_once(tmp_path, monkeypatc
         sidecar = Path(str(candidate) + suffix)
         sidecar.touch()
         os.utime(sidecar, (NOW - 4 * 86400, NOW - 4 * 86400))
-    monkeypatch.setattr(module.subprocess, "run", lambda *args, **kw: SimpleNamespace(returncode=1))
+    monkeypatch.setattr(
+        module.subprocess,
+        "run",
+        lambda *args, **kw: SimpleNamespace(returncode=1, stdout=b"", stderr=b""),
+    )
     result = module.apply_plan(module.plan(root, "a" * 40, NOW))
     assert str(candidate) in {row["path"] for row in result["deleted"]}
     assert not candidate.exists() and marker.exists()
@@ -360,3 +372,114 @@ def test_daily_timer_reuses_one_service_and_checks_weekly_backup_only(tmp_path):
         capture_output=True,
     )
     assert result.returncode != 0  # A missed week attempts Docker rather than skipping.
+
+
+def test_prepare_protects_incoming_manifest_and_compresses_only_prior_release_copy(
+    tmp_path, monkeypatch
+):
+    root = setup_root(tmp_path)
+    incoming = "f" * 40
+    manifest = write(root, f"versus-ranks-{incoming}.json")
+    assert str(manifest) not in {
+        row["path"] for row in module.plan(root, "a" * 40, NOW, incoming_revision=incoming)["files"]
+    }
+    backups = root / "backups"
+    for path in backups.glob("*.db"):
+        path.unlink()
+    snapshot = write(root, "spotify-stats-pre-release-ffffffffffff-20261101T000000Z.db")
+    content = b"SQLite test backup" * 10000
+    snapshot.write_bytes(content)
+    stamp = snapshot.stat().st_mtime_ns
+    resume = write(root, "music-search-resume.db")
+    manual = write(root, "spotify-stats-pre-import-20261101T000000Z.db")
+    monkeypatch.setattr(
+        module.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(returncode=1, stdout=b"", stderr=b""),
+    )
+    saved = module.prepare_release(backups)
+    archive = snapshot.with_suffix(".db.gz")
+    assert gzip.decompress(archive.read_bytes()) == content
+    assert archive.stat().st_mtime_ns == stamp
+    assert saved == len(content) - archive.stat().st_size > 0
+    assert not snapshot.exists() and resume.exists() and manual.exists()
+    assert module.prepare_release(backups) == 0
+
+
+@pytest.mark.parametrize("blocked", ["-wal", "-shm", "-journal", ".gz", "busy", "linked", "low"])
+def test_compression_preserves_unsafe_or_busy_sources(tmp_path, monkeypatch, blocked):
+    snapshot = tmp_path / "snapshot.db"
+    snapshot.write_bytes(b"x" * 10000)
+    if blocked == "linked":
+        os.link(snapshot, tmp_path / "another")
+    elif blocked == "low":
+        monkeypatch.setattr(module.shutil, "disk_usage", lambda p: SimpleNamespace(free=100))
+    elif blocked != "busy":
+        Path(str(snapshot) + blocked).write_bytes(b"keep")
+    code = 0 if blocked == "busy" else 1
+    monkeypatch.setattr(
+        module.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(returncode=code, stdout=b"", stderr=b""),
+    )
+    assert module.compress_snapshot(snapshot) == 0
+    assert snapshot.read_bytes() == b"x" * 10000
+    if blocked == ".gz":
+        assert Path(str(snapshot) + ".gz").read_bytes() == b"keep"
+
+
+def test_compression_failure_never_discards_original(tmp_path, monkeypatch):
+    source = tmp_path / "snapshot.db"
+    source.write_bytes(b"x" * 10000)
+    monkeypatch.setattr(
+        module.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(returncode=1, stdout=b"", stderr=b""),
+    )
+
+    def fail(*args, **kwargs):
+        raise OSError("verification failed")
+
+    monkeypatch.setattr(module.gzip, "open", fail)
+    with pytest.raises(OSError, match="verification failed"):
+        module.compress_snapshot(source)
+    assert list(tmp_path.iterdir()) == [source]
+    assert source.read_bytes() == b"x" * 10000
+
+
+def test_preparation_skips_same_revision_and_refuses_active_release(tmp_path):
+    root = setup_root(tmp_path)
+    cmd = [sys.executable, str(SOURCE), "--deploy-dir", str(root), "--apply", "--prepare-release"]
+    backups = root / "backups"
+    before = set(backups.glob("*.db"))
+    assert "Same revision" in subprocess.check_output([*cmd, "a" * 40], text=True)
+    (backups / ".release-stage.busy").mkdir()
+    result = subprocess.run([*cmd, "f" * 40], capture_output=True, text=True)
+    assert result.returncode != 0 and "staging directory" in result.stderr
+    assert set(backups.glob("*.db")) == before
+
+
+def test_linux_fuser_usage_error_is_never_treated_as_idle(tmp_path, monkeypatch):
+    def usage_error(args, **kwargs):
+        assert args == ["fuser", str(tmp_path / "snapshot.db")]
+        return SimpleNamespace(returncode=1, stdout=b"", stderr=b"No process specification given")
+
+    monkeypatch.setattr(module.subprocess, "run", usage_error)
+    assert not module.files_idle(tmp_path / "snapshot.db")
+
+
+def test_release_preview_and_application_share_scope(tmp_path, monkeypatch, capsys):
+    root = setup_root(tmp_path)
+    path = write(root, "spotify-stats-pre-release-ffffffffffff-20261226T010000Z.db")
+    path.write_bytes(b"old release" * 10000)
+    args = [str(SOURCE), "--deploy-dir", str(root), "--prepare-release", "f" * 40]
+    monkeypatch.setattr(module.time, "time", lambda: 1798308000)
+    monkeypatch.setattr(module, "files_idle", lambda *paths: True)
+    monkeypatch.setattr(sys, "argv", args)
+    module.main()
+    assert str(path) in json.loads(capsys.readouterr().out)["compression_candidates"]
+    assert path.exists()
+    monkeypatch.setattr(sys, "argv", [*args, "--apply"])
+    module.main()
+    assert json.loads(capsys.readouterr().out)["execution"]["compression_saved_bytes"] > 0
+    assert path.with_suffix(".db.gz").exists() and not path.exists()

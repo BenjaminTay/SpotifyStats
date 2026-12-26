@@ -561,6 +561,13 @@ if [[ "$current_tag" != "$NEW_TAG" ]]; then
   mkdir -p "$DEPLOY_DIR/backups"
   chmod 700 "$DEPLOY_DIR/backups"
   release_stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  python3 - <<'PY'
+from pathlib import Path
+from music_search_preflight_capacity import check_release_space
+
+check_release_space(Path.cwd())
+PY
+  release_stage_dir="$(mktemp -d "$DEPLOY_DIR/backups/.release-stage.XXXXXX")"
   release_backup_name="spotify-stats-pre-release-${NEW_TAG:0:12}-${release_stamp}.db"
   release_backup_path="$DEPLOY_DIR/backups/$release_backup_name"
   target_backend_image="$(backend_image_for_tag "$NEW_TAG")"
@@ -575,7 +582,6 @@ if [[ "$current_tag" != "$NEW_TAG" ]]; then
     create_offline_backup "$target_backend_image" "$release_backup_path"
   fi
 
-  release_stage_dir="$(mktemp -d "$DEPLOY_DIR/backups/.release-stage.XXXXXX")"
   staged_database="$release_stage_dir/spotify_stats.db"
   cp -- "$release_backup_path" "$staged_database"
   preflight_report="$DEPLOY_DIR/backups/music-search-preflight-${NEW_TAG:0:12}-${release_stamp}.json"
