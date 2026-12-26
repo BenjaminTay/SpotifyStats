@@ -16,6 +16,7 @@ from typing import Any
 MIB = 1024 * 1024
 GIB = 1024 * MIB
 DISK_COPY_MULTIPLIER = 4
+RELEASE_SAFETY_BYTES = GIB
 
 
 def required_disk_bytes(database_bytes: int) -> int:
@@ -27,8 +28,14 @@ def check_release_space(deploy_dir: Path) -> None:
     database = deploy_dir / "data/spotify_stats.db"
     size = database.stat().st_size
     free = shutil.disk_usage(deploy_dir / "backups").free
-    required = 2 * size + required_disk_bytes(size)
-    print(f"Before release backup: free={free // MIB} MiB required={required // MIB} MiB")
+    # Reserve once, before writing either copy. Keep the search-only gate unchanged.
+    base = 2 * size + required_disk_bytes(size)
+    required = base + RELEASE_SAFETY_BYTES
+    print(
+        f"Before release backup: free={free // MIB} MiB required={(required + MIB - 1) // MIB} MiB "
+        f"(copies + search={(base + MIB - 1) // MIB} MiB, safety={RELEASE_SAFETY_BYTES // MIB} MiB)",
+        flush=True,
+    )
     if free < required:
         missing = (required - free + MIB - 1) // MIB
         raise SystemExit(f"Insufficient release space before backup: short by {missing} MiB")

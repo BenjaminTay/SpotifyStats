@@ -430,7 +430,10 @@ def test_capacity_helpers_use_memavailable_and_four_database_copies() -> None:
     assert module.required_disk_bytes(512 * 1024**2) == 2 * 1024**3
 
 
-def test_release_space_counts_backup_and_staging_copy_before_writing(tmp_path, monkeypatch):
+@pytest.mark.parametrize("size", [16 * 1024**2, 1_401_888_768])
+def test_release_space_counts_backup_and_staging_copy_before_writing(
+    tmp_path, monkeypatch, capsys, size
+):
     path = PRODUCTION / "music_search_preflight_capacity.py"
     spec = importlib.util.spec_from_file_location("music_search_preflight_capacity", path)
     assert spec is not None and spec.loader is not None
@@ -440,13 +443,23 @@ def test_release_space_counts_backup_and_staging_copy_before_writing(tmp_path, m
     (tmp_path / "data").mkdir()
     db = tmp_path / "data/spotify_stats.db"
     with db.open("wb") as handle:
-        handle.truncate(1401888768)
-    sample = SimpleNamespace(free=2 * db.stat().st_size + 5178 * 1024**2)
+        handle.truncate(size)
+    base = 2 * size + max(1024**3, 4 * size)
+    required = base + 1024**3
+    sample = SimpleNamespace(free=base)
     monkeypatch.setattr(module.shutil, "disk_usage", lambda p: sample)
-    with pytest.raises(SystemExit, match="short by 170 MiB"):
+    with pytest.raises(SystemExit, match="short by 1024 MiB"):
         module.check_release_space(tmp_path)
-    sample.free = 6 * db.stat().st_size
+    sample.free = required - 1
+    with pytest.raises(SystemExit, match="short by 1 MiB"):
+        module.check_release_space(tmp_path)
+    sample.free = required
     module.check_release_space(tmp_path)
+    log = capsys.readouterr().out
+    assert f"required={(required + 1024**2 - 1) // 1024**2} MiB" in log
+    assert "safety=1024 MiB" in log
+    assert module.required_disk_bytes(size) == max(1024**3, 4 * size)
+    assert not (tmp_path / "backups").exists()
     deploy = (PRODUCTION / "deploy.sh").read_text()
     assert deploy.index("check_release_space(Path") < deploy.index("SPOTIFY_STATS_BACKUP_NAME=")
 

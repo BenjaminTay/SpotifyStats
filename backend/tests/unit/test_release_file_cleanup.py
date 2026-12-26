@@ -406,26 +406,52 @@ def test_prepare_protects_incoming_manifest_and_compresses_only_prior_release_co
     assert module.prepare_release(backups) == 0
 
 
-@pytest.mark.parametrize("blocked", ["-wal", "-shm", "-journal", ".gz", "busy", "linked", "low"])
-def test_compression_preserves_unsafe_or_busy_sources(tmp_path, monkeypatch, blocked):
+@pytest.mark.parametrize(
+    ("blocked", "reason"),
+    [
+        ("-wal", "sqlite_sidecar_exists:-wal"),
+        ("-shm", "sqlite_sidecar_exists:-shm"),
+        ("-journal", "sqlite_sidecar_exists:-journal"),
+        (".gz", "archive_exists"),
+        ("busy", "file_in_use"),
+        ("unknown", "fuser_inconclusive"),
+        ("linked", "hard_linked"),
+        ("low", "insufficient_temp_space"),
+        ("tiny", "no_size_reduction"),
+    ],
+)
+def test_compression_explains_why_original_is_preserved(
+    tmp_path, monkeypatch, capsys, blocked, reason
+):
     snapshot = tmp_path / "snapshot.db"
-    snapshot.write_bytes(b"x" * 10000)
+    original = b"x" if blocked == "tiny" else b"x" * 10000
+    snapshot.write_bytes(original)
     if blocked == "linked":
         os.link(snapshot, tmp_path / "another")
     elif blocked == "low":
         monkeypatch.setattr(module.shutil, "disk_usage", lambda p: SimpleNamespace(free=100))
-    elif blocked != "busy":
+    elif blocked.startswith(("-", ".")):
         Path(str(snapshot) + blocked).write_bytes(b"keep")
-    code = 0 if blocked == "busy" else 1
-    monkeypatch.setattr(
-        module.subprocess,
-        "run",
-        lambda *a, **kw: SimpleNamespace(returncode=code, stdout=b"", stderr=b""),
+    probe = SimpleNamespace(
+        returncode=0 if blocked == "busy" else 1,
+        stdout=b"",
+        stderr=b"usage error" if blocked == "unknown" else b"",
     )
-    assert module.compress_snapshot(snapshot) == 0
-    assert snapshot.read_bytes() == b"x" * 10000
+    monkeypatch.setattr(module.subprocess, "run", lambda *a, **kw: probe)
+    skipped = []
+    assert module.compress_snapshot(snapshot, skipped=skipped) == 0
+    assert snapshot.read_bytes() == original
+    assert len(skipped) == 1 and skipped[0]["reason"] == reason
+    assert skipped[0]["file"] == snapshot.name
+    warning = capsys.readouterr().err
+    assert reason in warning and snapshot.name in warning
     if blocked == ".gz":
         assert Path(str(snapshot) + ".gz").read_bytes() == b"keep"
+    if blocked == "low":
+        assert skipped[0]["free_bytes"] == 100
+        assert skipped[0]["required_bytes"] == len(original) + 256 * 1024**2
+    if blocked == "tiny":
+        assert skipped[0]["gzip_bytes"] >= skipped[0]["original_bytes"]
 
 
 def test_compression_failure_never_discards_original(tmp_path, monkeypatch):
@@ -452,7 +478,8 @@ def test_preparation_skips_same_revision_and_refuses_active_release(tmp_path):
     cmd = [sys.executable, str(SOURCE), "--deploy-dir", str(root), "--apply", "--prepare-release"]
     backups = root / "backups"
     before = set(backups.glob("*.db"))
-    assert "Same revision" in subprocess.check_output([*cmd, "a" * 40], text=True)
+    message = subprocess.check_output([*cmd, "a" * 40], text=True)
+    assert "Same revision" in message and "backup compression" in message
     (backups / ".release-stage.busy").mkdir()
     result = subprocess.run([*cmd, "f" * 40], capture_output=True, text=True)
     assert result.returncode != 0 and "staging directory" in result.stderr
@@ -470,19 +497,56 @@ def test_linux_fuser_usage_error_is_never_treated_as_idle(tmp_path, monkeypatch)
 
 def test_release_preview_and_application_share_scope(tmp_path, monkeypatch, capsys):
     root = setup_root(tmp_path)
+    for fixture in (root / "backups").glob("*.db"):
+        fixture.unlink()
     path = write(root, "spotify-stats-pre-release-ffffffffffff-20261226T010000Z.db")
     path.write_bytes(b"old release" * 10000)
     args = [str(SOURCE), "--deploy-dir", str(root), "--prepare-release", "f" * 40]
     monkeypatch.setattr(module.time, "time", lambda: 1798308000)
-    monkeypatch.setattr(module, "files_idle", lambda *paths: True)
+    monkeypatch.setattr(module, "file_use_issue", lambda *paths: None)
     monkeypatch.setattr(sys, "argv", args)
     module.main()
     assert str(path) in json.loads(capsys.readouterr().out)["compression_candidates"]
     assert path.exists()
     monkeypatch.setattr(sys, "argv", [*args, "--apply"])
     module.main()
-    assert json.loads(capsys.readouterr().out)["execution"]["compression_saved_bytes"] > 0
+    result = json.loads(capsys.readouterr().out)["execution"]
+    assert result["compression_saved_bytes"] > 0 and result["compression_skipped"] == []
     assert path.with_suffix(".db.gz").exists() and not path.exists()
+
+
+def test_release_log_distinguishes_compression_skips_from_expiration(tmp_path, monkeypatch, capsys):
+    root = setup_root(tmp_path)
+    backups = root / "backups"
+    for old in backups.glob("*.db"):
+        old.unlink()
+    monkeypatch.setattr(module.time, "time", lambda: 1798308000)
+    names = [f"spotify-stats-pre-release-{char * 12}-20261226T010000Z.db" for char in "bcde"]
+    original, alias, folder, occupied = [backups / name for name in names]
+    original.write_bytes(b"release" * 10000)
+    alias.symlink_to(original)
+    folder.mkdir()
+    occupied.write_bytes(b"busy")
+    monkeypatch.setattr(
+        module, "file_use_issue", lambda p: "file_in_use" if p == occupied else None
+    )
+    args = [str(SOURCE), "--deploy-dir", str(root), "--prepare-release", "f" * 40]
+    monkeypatch.setattr(sys, "argv", args)
+    module.main()
+    preview = capsys.readouterr()
+    assert not preview.err and str(alias) not in json.loads(preview.out)["compression_candidates"]
+    monkeypatch.setattr(sys, "argv", [*args, "--apply"])
+    module.main()
+    output = capsys.readouterr()
+    execution = json.loads(output.out)["execution"]
+    assert execution["compression_skipped"] == [
+        {"file": alias.name, "reason": "symlink"},
+        {"file": folder.name, "reason": "not_regular_file"},
+        {"file": occupied.name, "reason": "file_in_use"},
+    ]
+    assert execution["compression_saved_bytes"] > 0 and execution["skipped"] == []
+    assert alias.is_symlink() and folder.is_dir() and occupied.read_bytes() == b"busy"
+    assert original.with_suffix(".db.gz").is_file()
 
 
 def test_weekly_backup_waits_for_deployment_then_rechecks_rotation(tmp_path):
