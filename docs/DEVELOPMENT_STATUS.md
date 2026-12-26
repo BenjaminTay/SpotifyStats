@@ -24,7 +24,6 @@
 
 | ID | 事项 | 状态与剩余工作 | 优先级 / 下一步 | 证据或方案 | 最后核验 |
 | --- | --- | --- | --- | --- | --- |
-| SS-2026-12-26-001 | 发布前磁盘空间不足 | 本地候选，基于 main 的独立工作树，待整合与生产验证 | 后续正式发布核对压缩节省量和实际预检余量 | [发布前清理](reports/2026-12-25-import-memory-pressure.md#发布前磁盘容量复核) | 2026-12-26 |
 | SS-2026-10-23-002（生产范围） | 4项已确认日期的生产应用 | 本地应用与验收已收口；42144、41610、42108、41913四项日期仍未在生产应用，不属于dacdb862确认5项目范围 | 待明确生产交付指令；按生产自身fresh副本及既有保护/快照合同处理，不重复开发已完成能力 | [本地应用](reports/2026-10-23-release-cycle-next-batch-review.md#用户确认后的本地正式应用与验收)、[最新生产边界](reports/2026-10-24-release-cycle-review-and-delivery.md#用户授权后的提交生产发布与上线验收) | 2026-10-24（报告记录） |
 | SS-2026-10-21-005 | 移动端长时间轴排名趋势孤立点不可见 | OPEN / 待主线整合；555195c2历史本地候选随be175498归档，尚未进入main或生产 | P2：按当前main提取RankTrendChart及定向回归，复核后单独交付；不整体恢复混合分支 | [问题台账](archive/06-productization-closeout/2026-10-25-issue-register-history.md#2026-10-21-移动端排名趋势孤立点不可见)、[恢复入口](reports/2026-10-21-versus-release-cycle-repair-acceptance.md#2026-10-25混合研发分支归档清理) | 2026-10-25（源码与待办核对，未重新验收） |
 | SS-2026-10-11-001 | 手机播放统计加载时弹层状态丢失 | OPEN；加载中打开时间弹层后，数据返回导致控件重新挂载、弹层关闭，尚未产品修复 | P2：独立保持控件及编辑状态连续性；既有门禁通过不能关闭该产品问题 | [台账](issues/README.md)、[受控复现](reports/2026-10-09-music-detail-chart-performance-acceptance.md) | 2026-10-11（复现证据；本轮未重测） |
@@ -69,6 +68,7 @@
 
 | ID | 已交付能力 | 状态与证据 |
 | --- | --- | --- |
+| SS-2026-12-26-001 | 发布前磁盘清理与容量检查 | CLOSED / RELEASED；12 月 26 日 `62ae7248` 已合入 main 并上线。两轮压缩合计节省 2.26 GiB，第二轮搜索预检剩余 6535 MiB，三容器和双入口验收通过。[发布记录](reports/2026-12-25-import-memory-pressure.md#发布前磁盘容量复核) |
 | SS-2026-10-08-001（10-28窄列交付） | 排行与艺人读取内存开销降低 | CLOSED / RELEASED；6a5e3d69已推送、质量CI与发布成功，10-29独立门禁、17HTTP及14条业务正文对照通过；长期正常使用观察单独保留OPEN；[交付](reports/2026-10-19-minimal-memory-production-delivery.md#2026-10-29-窄列修复发布与独立验收收尾) |
 | SS-2026-10-28-001 | 清理后新完整恢复基线与生产发布重试 | CLOSED / RELEASED；负责人为当前聊天Codex；新七库/原inode及完整运行资料封存、保留记录修复通过；c6f8ea73发布第2次尝试成功，独立生产门禁、9HTTP及12项桌面/手机页面检查通过；current=c6f8ea73、previous=dacdb862；报告已随e43d9372推送，旧f153历史数据库缺失如实保留；最后核验2026-10-28；[报告](reports/2026-10-28-recovery-baseline-and-release-retry.md) |
 | SS-2026-10-26-001 | 本地文件整理、日志迁移与退役代码清理 | CLOSED / INTEGRATED；负责人为当前聊天Codex；完成旧产物清理、18脚本迁移、2工具删除、61前端文件退役及有效测试迁移，补齐两处后端测试导入；源cbf7ef98、1cbd0ad1、16ad95cc原样快进main，文档收尾随main推送；分支CI 40518424036全部成功（3276 unit、578 contract、817前端测试及构建/lint）；main c6f8ea73质量CI及10-28生产发布第2次尝试成功，独立验收见[本轮交付](reports/2026-10-28-recovery-baseline-and-release-retry.md)；最后核验2026-10-28；[主线整合](reports/2026-10-26-project-file-organization.md#分支ci通过与主线快进整合) |
